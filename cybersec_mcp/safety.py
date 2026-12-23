@@ -16,10 +16,11 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import unicodedata
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-from . import config
+from . import config, outcome
 
 
 class BlockedTarget(ValueError):
@@ -65,8 +66,29 @@ class Target:
     addresses: tuple[str, ...]
 
 
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _unwrap(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Return the IPv4 address hidden inside an IPv4-mapped, 6to4 or NAT64 address.
+
+    ``::ffff:169.254.169.254`` connects to the same place as
+    ``169.254.169.254``, so policy must see the inner address.
+    """
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is not None:
+            return inner
+        if ip in _NAT64:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
 def _address_is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple[bool, str]:
     """Return (allowed, reason). Reason is only meaningful when not allowed."""
+    ip = _unwrap(ip)
     if str(ip) in METADATA_ADDRS:
         return False, "cloud instance metadata address"
     if ip.is_loopback:
@@ -81,11 +103,10 @@ def _address_is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tup
         return False, "multicast address"
     if ip.is_unspecified:
         return False, "unspecified address (0.0.0.0 / ::)"
-    # IPv4-mapped and 6to4 wrappers are a classic bypass: unwrap and re-check.
-    if isinstance(ip, ipaddress.IPv6Address):
-        mapped = ip.ipv4_mapped or getattr(ip, "sixtofour", None)
-        if mapped is not None:
-            return _address_is_public(mapped)
+    # Catches what the named checks miss, notably 100.64.0.0/10 (carrier-grade
+    # NAT, Tailscale): Python reports it as neither private nor global.
+    if not ip.is_global:
+        return False, "non-global address (shared or special-purpose range)"
     return True, ""
 
 
@@ -138,7 +159,8 @@ def validate_target(url: str, *, allow_private: bool | None = None) -> Target:
         # exists so an isolated lab box can scan RFC1918 hosts; there is no
         # legitimate reason for that to also unlock the endpoint that hands out
         # cloud credentials, so the override does not reach this check.
-        if raw in METADATA_ADDRS:
+        address = ipaddress.ip_address(raw)
+        if str(_unwrap(address)) in METADATA_ADDRS:
             raise BlockedTarget(
                 f"{host} resolves to {raw}, a cloud instance-metadata address. "
                 "This is blocked unconditionally and is not affected by "
@@ -146,7 +168,7 @@ def validate_target(url: str, *, allow_private: bool | None = None) -> Target:
             )
         if allow_private:
             continue
-        allowed, reason = _address_is_public(ipaddress.ip_address(raw))
+        allowed, reason = _address_is_public(address)
         if not allowed:
             raise BlockedTarget(
                 f"{host} resolves to {raw}, which is a {reason}. "
@@ -179,7 +201,19 @@ def validate_domain(domain: str) -> str:
 # ─────────────────────────────────────────────────────────────────────────
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+# Invisible characters: soft hyphen, zero-width and bidi controls, variation
+# selectors, and the Unicode tag block, which can carry a whole ASCII sentence
+# that a human reviewer never sees.
+_INVISIBLE_RE = re.compile(
+    "[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
+)
+_TAG_RE = re.compile("[\U000e0020-\U000e007e]")
+
+
+def _reveal_tags(text: str) -> str:
+    """Map Unicode tag characters back to the ASCII they smuggle."""
+    return _TAG_RE.sub(lambda m: chr(ord(m.group()) - 0xE0000), text)
 
 # Heuristic markers for instructions aimed at the reading model rather than at
 # a human analyst. Detection is advisory: the text is always fenced regardless.
@@ -224,10 +258,20 @@ def sanitize(value: object, limit: int | None = None) -> Untrusted:
     limit = config.MAX_UNTRUSTED_CHARS if limit is None else limit
     text = "" if value is None else str(value)
 
-    flags = [label for pattern, label in _INJECTION_PATTERNS if pattern.search(text)]
+    # Scan what the model could read, not the raw bytes. Hidden tag text is
+    # revealed first, then invisible characters are dropped, so neither a
+    # smuggled sentence nor a word split by a zero-width space gets past.
+    has_tags = bool(_TAG_RE.search(text))
+    scan = _INVISIBLE_RE.sub("", _reveal_tags(text))
+    scan = unicodedata.normalize("NFKC", _CONTROL_RE.sub(" ", scan))
+    flags = [label for pattern, label in _INJECTION_PATTERNS if pattern.search(scan)]
+    if has_tags:
+        flags.append("hidden Unicode tag text")
+    if flags:
+        outcome.note("possible-injection")
 
     text = _CONTROL_RE.sub(" ", text)
-    text = _ZERO_WIDTH_RE.sub("", text)
+    text = _INVISIBLE_RE.sub("", text)
     # Stop the content escaping a fence or forging Markdown structure.
     text = text.replace("`", "'").replace("<", "‹").replace(">", "›")
     text = re.sub(r"^\s*#", "\\#", text, flags=re.M)
@@ -244,7 +288,8 @@ def inline(value: object, limit: int = 120) -> str:
     """Sanitise a short external value for inline use in a table or sentence."""
     s = sanitize(value, limit=limit)
     one_line = s.text.replace("\n", " ")
-    return (one_line + ("…" if s.truncated else "")) or "N/A"
+    marker = " ⚠️[possible injection]" if s.flags else ""
+    return (one_line + ("…" if s.truncated else "") + marker) or "N/A"
 
 
 def defang(text: str) -> str:

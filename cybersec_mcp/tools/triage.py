@@ -14,7 +14,8 @@ import ipaddress
 import json
 import re
 
-from ..httpclient import describe_error, fetch
+from ..httpclient import describe_error, failure_kind, fetch
+from ..outcome import INVALID, ToolFailure
 from ..safety import defang, inline, sanitize
 from .cve import CVE_RE, check_cve
 from .hashes import HASH_TYPES, analyze_hash
@@ -49,7 +50,7 @@ async def _enrich_ip(ip: str) -> str:
             f"https://ip-api.com/json/{ip}?fields=status,country,regionName,city,isp,org,as,hosting,proxy"
         )
         if response.status_code != 200:
-            return f"### IP {defang(ip)}\n\nip-api returned HTTP {response.status_code}.\n"
+            return ToolFailure(f"### IP {defang(ip)}\n\nip-api returned HTTP {response.status_code}.\n")
         geo = response.json()
         if geo.get("status") != "success":
             return f"### IP {defang(ip)}\n\nNo attribution data available.\n"
@@ -63,7 +64,9 @@ async def _enrich_ip(ip: str) -> str:
             out += "> 🟠 Anonymising infrastructure — the true origin is hidden.\n\n"
         return out
     except Exception as exc:  # noqa: BLE001
-        return f"### IP {defang(ip)}\n\n" + describe_error(exc) + "\n"
+        return ToolFailure(
+            f"### IP {defang(ip)}\n\n" + describe_error(exc) + "\n", failure_kind(exc)
+        )
 
 
 async def triage_indicator(indicator: str, scan_web_headers: bool = False) -> str:
@@ -87,10 +90,10 @@ async def triage_indicator(indicator: str, scan_web_headers: bool = False) -> st
     header += f"| Classified as | {kind} |\n\n"
 
     if kind == "unknown":
-        return header + (
+        return ToolFailure(header + (
             "Could not classify this indicator. Supported forms: hex file hash "
             "(32/40/56/64/96/128 chars), domain name, http(s) URL, IP address, or CVE ID.\n"
-        )
+        ), INVALID)
 
     tasks: list[asyncio.Task[str]] = []
     async with asyncio.TaskGroup() as group:
@@ -119,7 +122,14 @@ async def triage_indicator(indicator: str, scan_web_headers: bool = False) -> st
         "two independent sources before blocking, escalating or notifying, and record "
         "which source drove the decision.\n"
     )
-    return header + body + footer
+    results = [task.result() for task in tasks]
+    dossier = header + body + footer
+    failures = [r for r in results if isinstance(r, ToolFailure)]
+    # Only a dossier with nothing in it is a failure. A partial one is still
+    # useful, and the audit log carries "lookup-failed" for the missing part.
+    if failures and len(failures) == len(results):
+        return ToolFailure(dossier, failures[0].kind)
+    return dossier
 
 
 async def triage_alert(alert_json: str, enrich: bool = True) -> str:
@@ -136,9 +146,13 @@ async def triage_alert(alert_json: str, enrich: bool = True) -> str:
     try:
         event = json.loads(alert_json)
     except ValueError as exc:
-        return f"❌ Not valid JSON: {exc}. Pass exactly one line from eve.json."
+        return ToolFailure(
+            f"❌ Not valid JSON: {exc}. Pass exactly one line from eve.json.", INVALID
+        )
     if not isinstance(event, dict):
-        return "❌ Expected a single JSON object (one EVE record), not an array or scalar."
+        return ToolFailure(
+            "❌ Expected a single JSON object (one EVE record), not an array or scalar.", INVALID
+        )
 
     alert = event.get("alert", {}) if isinstance(event.get("alert"), dict) else {}
     signature = alert.get("signature", "")

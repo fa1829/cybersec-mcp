@@ -81,7 +81,7 @@ echo $(pwd)/.venv/bin/python
 ## Stage 2 — Tests and lint
 
 ```bash
-pytest                                                     # expect: 65 passed
+pytest                                                     # expect: 89 passed
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101   # expect: All checks passed!
 ```
 
@@ -92,7 +92,7 @@ Then break something on purpose and watch it fail:
 CYBERSEC_MCP_ALLOW_PRIVATE_TARGETS=1 pytest tests/test_safety.py -k internal
 ```
 
-Seven of those should fail — the loopback and RFC1918 cases. The three cloud
+Nine of those should fail — the loopback, private and shared-range cases. The three cloud
 metadata cases keep passing, because that block is unconditional and the
 override does not reach it.
 

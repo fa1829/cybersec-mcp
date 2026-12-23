@@ -16,27 +16,44 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from typing import Any, Callable
+from collections.abc import Iterable
+from typing import Any
 
 
-def tool_fingerprint(fn: Callable[..., Any]) -> dict[str, Any]:
-    """Describe one tool the way an MCP client would see it."""
-    signature = inspect.signature(fn)
-    params = {
-        name: {
-            "annotation": str(param.annotation),
-            "default": "<required>" if param.default is inspect.Parameter.empty else repr(param.default),
+def _without_auto_titles(node: Any, expected: str) -> Any:
+    """Drop the titles SDK 1.x generates from names, and keep any other title.
+
+    SDK 2.x does not generate them, so leaving them in would change the digest
+    on upgrade. A hand-written title still reaches the model, so it still counts.
+    """
+    if not isinstance(node, dict):
+        return node
+    out = {k: v for k, v in node.items() if not (k == "title" and v == expected)}
+    if isinstance(out.get("properties"), dict):
+        out["properties"] = {
+            name: _without_auto_titles(child, name.replace("_", " ").title())
+            for name, child in out["properties"].items()
         }
-        for name, param in signature.parameters.items()
-    }
+    return out
+
+
+def tool_fingerprint(tool: Any) -> dict[str, Any]:
+    """Reduce one ``tools/list`` entry to the parts that steer the model.
+
+    ``cleandoc`` removes indentation, which Python 3.13 strips from docstrings
+    and earlier versions keep. Without it the digest would depend on the
+    interpreter.
+    """
+    schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema", None) or {}
     return {
-        "name": fn.__name__,
-        "description": inspect.getdoc(fn) or "",
-        "parameters": params,
+        "name": tool.name,
+        "description": inspect.cleandoc(tool.description or ""),
+        "input_schema": _without_auto_titles(schema, f"{tool.name}Arguments"),
     }
 
 
-def build_manifest(tools: list[Callable[..., Any]]) -> dict[str, Any]:
+def build_manifest(tools: Iterable[Any]) -> dict[str, Any]:
+    """Digest the server's own ``tools/list`` result, so nothing can be left out."""
     entries = sorted((tool_fingerprint(t) for t in tools), key=lambda e: e["name"])
     canonical = json.dumps(entries, sort_keys=True, separators=(",", ":"))
     return {

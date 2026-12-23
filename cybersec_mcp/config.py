@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 SERVER_NAME = "cybersec-mcp"
 
 
@@ -76,6 +76,11 @@ AUDIT_ENABLED: bool = _bool("CYBERSEC_MCP_AUDIT", True)
 AUDIT_PATH: Path = Path(
     os.environ.get("CYBERSEC_MCP_AUDIT_PATH", "")
     or (Path.home() / ".cybersec-mcp" / "audit.jsonl")
-)
+).expanduser()
+
+# The anchor records how long the log should be. Point it at another disk or a
+# mounted share so that whoever can cut the log cannot also edit the anchor.
+_ANCHOR = os.environ.get("CYBERSEC_MCP_AUDIT_ANCHOR_PATH", "")
+AUDIT_ANCHOR_PATH: Path | None = Path(_ANCHOR).expanduser() if _ANCHOR else None
 
 USER_AGENT = f"cybersec-mcp/{VERSION} (+https://github.com/fa1829/cybersec-mcp)"

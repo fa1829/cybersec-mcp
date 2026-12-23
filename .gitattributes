@@ -1,0 +1,3 @@
+# A CRLF shebang line breaks a script under WSL.
+*.sh text eol=lf
+.manifest-digest text eol=lf

@@ -19,6 +19,7 @@ import math
 import re
 
 from ..httpclient import describe_error, fetch
+from ..outcome import INVALID, ToolFailure
 
 # A deliberately small sample of the passwords that dominate every credential
 # dump. Presence here means "trivially guessable"; absence means nothing.
@@ -147,7 +148,7 @@ async def password_strength(password: str, check_breaches: bool = False) -> str:
     """
     length = len(password)
     if length == 0:
-        return "❌ Empty input."
+        return ToolFailure("❌ Empty input.", INVALID)
 
     classes = {
         "lowercase": bool(re.search(r"[a-z]", password)),

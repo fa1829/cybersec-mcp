@@ -5,7 +5,8 @@ from __future__ import annotations
 import re
 
 from .. import config
-from ..httpclient import cache_get, cache_put, describe_error, fetch
+from ..httpclient import cache_get, cache_put, describe_error, failure_kind, fetch
+from ..outcome import INVALID, ToolFailure
 from ..safety import inline
 
 HASH_TYPES = {32: "MD5", 40: "SHA-1", 56: "SHA-224", 64: "SHA-256", 96: "SHA-384", 128: "SHA-512"}
@@ -44,7 +45,9 @@ async def analyze_hash(file_hash: str) -> str:
     out += f"| Length | {len(trimmed)} chars |\n\n"
 
     if not is_hex:
-        return out + "Input is not a valid hex hash, so no lookup was attempted.\n"
+        return ToolFailure(
+            out + "Input is not a valid hex hash, so no lookup was attempted.\n", INVALID
+        )
 
     if detected in WEAK_ALGOS:
         out += (
@@ -70,7 +73,7 @@ async def analyze_hash(file_hash: str) -> str:
             headers={"x-apikey": config.VT_API_KEY},
         )
     except Exception as exc:  # noqa: BLE001 — surfaced as text, never raised at the model
-        return out + describe_error(exc) + "\n"
+        return ToolFailure(out + describe_error(exc) + "\n", failure_kind(exc))
 
     if response.status_code == 404:
         section = (
@@ -83,11 +86,15 @@ async def analyze_hash(file_hash: str) -> str:
         return out + section
 
     if response.status_code == 401:
-        return out + "🔑 VirusTotal rejected the API key (HTTP 401). Check `VIRUSTOTAL_API_KEY`.\n"
+        return ToolFailure(
+            out + "🔑 VirusTotal rejected the API key (HTTP 401). Check `VIRUSTOTAL_API_KEY`.\n"
+        )
     if response.status_code == 429:
-        return out + "⏳ VirusTotal quota exhausted (HTTP 429). The free tier allows 4 requests/min.\n"
+        return ToolFailure(
+            out + "⏳ VirusTotal quota exhausted (HTTP 429). The free tier allows 4 requests/min.\n"
+        )
     if response.status_code != 200:
-        return out + f"⚠️ VirusTotal returned HTTP {response.status_code}.\n"
+        return ToolFailure(out + f"⚠️ VirusTotal returned HTTP {response.status_code}.\n")
 
     attributes = response.json().get("data", {}).get("attributes", {})
     stats = attributes.get("last_analysis_stats", {})

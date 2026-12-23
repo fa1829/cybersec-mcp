@@ -186,12 +186,33 @@ liability, not a portfolio bonus.
 **Fix** — the TypeScript implementation is removed from the working tree. It
 remains in git history at the v1.0.0 tag.
 
+## Findings from auditing v2.0, fixed in v2.1
+
+| # | Finding | Fix |
+|---|---|---|
+| 9 | An unwritable audit path printed a warning to **stdout**, which is the protocol stream on stdio | Warning goes to stderr; a test drives the real process |
+| 10 | With private targets allowed, `[::ffff:169.254.169.254]` reached the metadata address that finding 1 calls unconditionally blocked | IPv4-mapped, 6to4 and NAT64 addresses are unwrapped before the check |
+| 11 | `100.64.0.0/10` (carrier NAT, Tailscale) was reachable by default | Anything Python does not class as global is refused |
+| 12 | Hidden Unicode tag text survived; a zero-width space inside a word defeated the pattern scan; `inline()` dropped its findings | Text is normalised before the scan, and `inline()` shows a marker |
+| 13 | NVD reference URLs reached the model unsanitised | Sanitised like every other field |
+| 14 | Records removed from the end of the audit log were not detected | Anchor file with count and head hash |
+| 15 | Blocked and failed calls were logged as `ok` and returned as success | Typed outcomes, and `isError: true` to the client |
+| 16 | The 512 KB cap was applied after the whole body was in memory | Streamed, and abandoned at the cap |
+| 17 | The manifest covered 9 of 11 tools and hashed Python signatures | Built from the server's own `tools/list` result |
+
+Details: [docs/UPGRADE-v2.1.md](docs/UPGRADE-v2.1.md).
+
 ## What this server does not defend against
 
 Stated plainly, because a threat model that claims total coverage is not a
 threat model:
 
 - **DNS rebinding**, as described above.
+- **Obfuscated injection in general.** Base64, paraphrase, other languages and
+  look-alike letters still pass the pattern scan. v2.1 closes two hiding tricks,
+  not the class.
+- **An attacker who can write both the audit log and its anchor.** Put the
+  anchor on other storage with `CYBERSEC_MCP_AUDIT_ANCHOR_PATH`.
 - **A malicious MCP client.** If the host process is compromised, it can call
   any tool with any arguments. The audit log records this; it does not prevent it.
 - **A compromised upstream API.** If VirusTotal returns hostile content, that
