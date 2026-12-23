@@ -30,6 +30,8 @@ from cybersec_mcp.safety import (
         "http://172.16.0.1/",                                # RFC1918
         "http://0.0.0.0/",                                   # unspecified
         "http://[::ffff:127.0.0.1]/",                        # IPv4-mapped loopback
+        "http://100.64.0.1/",                                # CGNAT / Tailscale
+        "http://[64:ff9b::a00:5]/",                          # NAT64-wrapped 10.0.0.5
     ],
 )
 def test_internal_targets_are_blocked(url: str) -> None:
@@ -54,7 +56,9 @@ def test_bad_urls_are_rejected(url: str) -> None:
         validate_target(url)
 
 
-def test_public_target_passes() -> None:
+def test_public_target_passes(monkeypatch) -> None:
+    # Resolution is faked so the suite really does run offline.
+    monkeypatch.setattr("cybersec_mcp.safety.resolve_host", lambda _: ("93.184.216.34",))
     target = validate_target("https://example.com/path")
     assert target.host == "example.com"
     assert target.port == 443
@@ -72,6 +76,9 @@ def test_private_targets_allowed_only_when_explicitly_enabled() -> None:
         "http://169.254.169.254/latest/meta-data/",
         "http://169.254.170.2/v2/credentials/",
         "http://metadata.google.internal/computeMetadata/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",  # IPv4-mapped
+        "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",      # NAT64
+        "http://[2002:a9fe:a9fe::]/latest/meta-data/",        # 6to4
     ],
 )
 def test_metadata_stays_blocked_even_with_the_override_on(url: str) -> None:

@@ -20,6 +20,7 @@ import re
 import zlib
 from urllib.parse import unquote
 
+from ..outcome import INVALID, ToolFailure
 from ..safety import defang, sanitize
 
 MAX_DEPTH = 4
@@ -183,7 +184,9 @@ async def decode_payload(payload: str, encoding: str = "auto", defang_output: bo
             you are feeding the result to another parser.
     """
     if encoding not in {*DECODERS, "auto"}:
-        return f"❌ Unknown encoding `{encoding}`. Use one of: {', '.join(DECODERS)}, auto."
+        return ToolFailure(
+            f"❌ Unknown encoding `{encoding}`. Use one of: {', '.join(DECODERS)}, auto.", INVALID
+        )
 
     original = payload.strip()
     out = "## Payload decoder\n\n"

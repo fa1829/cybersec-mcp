@@ -7,7 +7,8 @@ supplied, with redirects followed automatically. Every request now goes through
 
 from __future__ import annotations
 
-from ..httpclient import describe_error, fetch, redirect_note
+from ..httpclient import describe_error, failure_kind, fetch, redirect_note
+from ..outcome import ToolFailure
 from ..safety import inline
 
 CHECKS = [
@@ -97,7 +98,10 @@ async def scan_headers(url: str) -> str:
     try:
         response, hops = await fetch(url)
     except Exception as exc:  # noqa: BLE001
-        return f"## HTTP security header audit\n\n**Target:** `{url[:200]}`\n\n" + describe_error(exc) + "\n"
+        return ToolFailure(
+            f"## HTTP security header audit\n\n**Target:** `{url[:200]}`\n\n" + describe_error(exc) + "\n",
+            failure_kind(exc),
+        )
 
     headers = {k.lower(): v for k, v in response.headers.items()}
     present = [c for c in CHECKS if c["key"] in headers]

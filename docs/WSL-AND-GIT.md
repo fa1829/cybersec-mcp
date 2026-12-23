@@ -77,7 +77,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 
-pytest                                                        # 65 passed
+pytest                                                        # 89 passed
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101      # All checks passed
 python server.py --manifest                                   # digest matches .manifest-digest
 pip-audit -r requirements.txt
@@ -203,7 +203,8 @@ python server.py --verify-audit
 jq 'select(.flags | length > 0)' ~/.cybersec-mcp/audit.jsonl
 ```
 
-Keys belong in the client config's `env` block or in `.env`, never in a
+Keys belong in `.env` (chmod 600), which `scripts/run-server.sh` loads. A Windows
+client's `env` block does not reach WSL unless `WSLENV` names the variables. Never put keys in a
 committed file and never in your shell history:
 
 ```bash

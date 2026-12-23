@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from ..httpclient import describe_error, fetch
+from ..outcome import INVALID, ToolFailure
 from ..safety import BlockedTarget, inline, validate_domain
 
 
@@ -31,7 +32,7 @@ async def whois_lookup(domain: str) -> str:
     try:
         name = validate_domain(domain)
     except BlockedTarget as exc:
-        return f"❌ {exc}"
+        return ToolFailure(f"❌ {exc}", INVALID)
 
     out = f"## Domain OSINT — `{name}`\n\n"
     signals: list[str] = []

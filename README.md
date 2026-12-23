@@ -9,7 +9,7 @@ containment, per-host rate limiting and a hash-chained audit log.
 
 ```
 python server.py --manifest
-# Manifest digest (SHA-256): c1a8ddb3c595eca97bf1eb33140eec127c85b0af42ec57715247a2515ed6a534
+# Manifest digest (SHA-256): 9bf98fe7a5372b8162865148ced5eca69760bae800542626280f05900433f947
 ```
 
 ---
@@ -42,6 +42,11 @@ reproduced against my own code. If you only read one file here, read that one.
 | No rate limiting; NVD 403s were unexplained | Added: per-host token bucket, TTL cache, explained errors |
 | Two parallel implementations (`server.py` + `src/index.ts`), one documented | Resolved: TypeScript removed from the tree, preserved at tag `v1.0.0` |
 | No tests | Added: 65 tests, ruff clean, CI on push |
+
+### What changed in v2.1
+
+v2.0 was audited the same way v1 was, and it had nine defects of its own. The
+fixes and the diagrams are in **[docs/UPGRADE-v2.1.md](docs/UPGRADE-v2.1.md)**.
 
 ---
 
@@ -187,7 +192,7 @@ Also relevant: **OWASP LLM01** (prompt injection), **OWASP A10:2021 / A02:2025**
 ## Quick start (WSL2 / Ubuntu)
 
 ```bash
-sudo apt update && sudo apt install -y python3.12-venv git
+sudo apt update && sudo apt install -y python3-venv git
 
 git clone https://github.com/fa1829/cybersec-mcp.git
 cd cybersec-mcp
@@ -197,13 +202,14 @@ source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env      # optional — every tool degrades gracefully without keys
+chmod 600 .env            # read by scripts/run-server.sh, not by server.py itself
 ```
 
 Verify before wiring it into a client:
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 65 tests
+pytest                                   # 89 tests
 ruff check .
 python server.py --manifest              # note the digest
 ```
@@ -214,8 +220,8 @@ are safe to run in CI.
 ### Register with an MCP client
 
 WSL paths matter: the client runs on Windows, the server runs in WSL, so the
-command must go through `wsl.exe`. Use the venv's Python by absolute path — a
-bare `python` will not have `mcp` installed.
+command must go through `wsl.exe`. Use the launcher by absolute path: it starts
+the venv's Python, which is the one that has `mcp` installed.
 
 **Claude Desktop** — `%APPDATA%\Claude\claude_desktop_config.json`:
 
@@ -226,26 +232,25 @@ bare `python` will not have `mcp` installed.
       "command": "wsl.exe",
       "args": [
         "-d", "Ubuntu", "--",
-        "/home/ubuntu/projects/cybersec-mcp/.venv/bin/python",
-        "/home/ubuntu/projects/cybersec-mcp/server.py"
-      ],
-      "env": {
-        "VIRUSTOTAL_API_KEY": "your-key-here",
-        "NVD_API_KEY": "your-key-here"
-      }
+        "/home/ubuntu/projects/cybersec-mcp/scripts/run-server.sh"
+      ]
     }
   }
 }
 ```
 
+Put the keys in `.env` inside WSL. The launcher reads them from there. Keys in
+this file's `env` block stay on the Windows side, because `wsl.exe` forwards only
+the variables that `WSLENV` names.
+
 **IBM Bob** — `.bob/mcp.json` (workspace) or `~/.bob/settings/mcp.json` (global).
 Same shape. Running Bob inside WSL means you can drop the `wsl.exe` wrapper and
-point `command` straight at `.venv/bin/python`.
+point `command` straight at `scripts/run-server.sh`.
 
 Restart the client fully. The startup banner goes to stderr:
 
 ```
-[cybersec-mcp] v2.0.0 | SDK mcp<2 | 11 tools | manifest c1a8ddb3c595eca9… |
+[cybersec-mcp] v2.1.0 | SDK mcp<2 | 11 tools | manifest 9bf98fe7a5372b81… |
 VT key: set | NVD key: absent | private targets: blocked | audit: ~/.cybersec-mcp/audit.jsonl
 ```
 
@@ -282,6 +287,7 @@ Every setting is an environment variable. Nothing is required.
 | `CYBERSEC_MCP_TIMEOUT` | `12` | Per-request seconds |
 | `CYBERSEC_MCP_AUDIT` | `1` | Audit logging on/off |
 | `CYBERSEC_MCP_AUDIT_PATH` | `~/.cybersec-mcp/audit.jsonl` | Audit log location |
+| `CYBERSEC_MCP_AUDIT_ANCHOR_PATH` | beside the log | Put the anchor on another disk or share for stronger evidence |
 | `CYBERSEC_MCP_CACHE_TTL` | `900` | Response cache seconds |
 
 > ⚠️ `CYBERSEC_MCP_ALLOW_PRIVATE_TARGETS=1` lets the server reach private and
@@ -305,16 +311,18 @@ jq 'select(.flags[]? == "possible-injection")' ~/.cybersec-mcp/audit.jsonl
 ```
 
 Each record chains to the previous by SHA-256, so an edit or deletion mid-file
-breaks verification and the tool names the first bad line. Passwords are never
+breaks verification and the tool names the first bad line. An anchor file
+(`audit.jsonl.anchor`) stores the expected count and head, so removing records
+from the end is caught as well. Passwords are never
 written — only their length. Tamper-*evident*, not tamper-*proof*: anyone who can
-write the file can recompute the chain.
+write both files can recompute them.
 
 ---
 
 ## Development
 
 ```bash
-pytest                                          # 65 tests
+pytest                                          # 89 tests
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101
 pip-audit -r requirements.txt
 ```

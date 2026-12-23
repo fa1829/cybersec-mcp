@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 
 from .. import config
-from ..httpclient import cache_get, cache_put, describe_error, fetch
-from ..safety import sanitize
+from ..httpclient import cache_get, cache_put, describe_error, failure_kind, fetch
+from ..outcome import INVALID, ToolFailure
+from ..safety import inline, sanitize
 
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,7}$")
 
@@ -38,7 +39,9 @@ async def check_cve(cve_id: str) -> str:
     """
     cid = cve_id.strip().upper()
     if not CVE_RE.match(cid):
-        return f"❌ `{cid[:40]}` is not a valid CVE ID. Expected the form CVE-2021-44228."
+        return ToolFailure(
+            f"❌ `{cid[:40]}` is not a valid CVE ID. Expected the form CVE-2021-44228.", INVALID
+        )
 
     cache_key = f"nvd:{cid}"
     cached = cache_get(cache_key)
@@ -51,17 +54,17 @@ async def check_cve(cve_id: str) -> str:
             f"https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={cid}", headers=headers
         )
     except Exception as exc:  # noqa: BLE001
-        return describe_error(exc)
+        return ToolFailure(describe_error(exc), failure_kind(exc))
 
     if response.status_code == 403:
-        return (
+        return ToolFailure(
             "⏳ NVD returned HTTP 403, which in practice means rate limiting. "
             "Unauthenticated clients get 5 requests per 30 seconds. "
             "Request a free key at https://nvd.nist.gov/developers/request-an-api-key "
             "and set `NVD_API_KEY`."
         )
     if response.status_code != 200:
-        return f"⚠️ NVD returned HTTP {response.status_code} for {cid}."
+        return ToolFailure(f"⚠️ NVD returned HTTP {response.status_code} for {cid}.")
 
     vulnerabilities = response.json().get("vulnerabilities", [])
     if not vulnerabilities:
@@ -116,7 +119,7 @@ async def check_cve(cve_id: str) -> str:
 
     references = [r.get("url", "") for r in vuln.get("references", [])][:6]
     if references:
-        out += "### References\n\n" + "\n".join(f"- {u}" for u in references if u) + "\n\n"
+        out += "### References\n\n" + "\n".join(f"- `{inline(u, 300)}`" for u in references if u) + "\n\n"
     out += f"**NVD record:** https://nvd.nist.gov/vuln/detail/{cid}\n\n"
     out += (
         "> CVSS measures inherent severity, not your risk. Cross-check CISA KEV "

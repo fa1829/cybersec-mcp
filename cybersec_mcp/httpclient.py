@@ -14,8 +14,12 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from . import config
+from . import config, outcome
 from .safety import BlockedTarget, Target, redact, validate_target
+
+
+class ResponseTooLarge(RuntimeError):
+    """Upstream sent more than MAX_RESPONSE_BYTES."""
 
 
 class RateLimited(RuntimeError):
@@ -70,6 +74,35 @@ def cache_clear() -> None:
     _cache.clear()
 
 
+async def _get_capped(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], host: str
+) -> httpx.Response:
+    """GET a URL, abandoning the download as soon as it passes the size cap.
+
+    The cap counts decompressed bytes, so a small gzip bomb is stopped too.
+    """
+    async with client.stream("GET", url, headers=headers) as response:
+        if response.is_redirect:
+            return response  # the body of a redirect is never read
+        body = bytearray()
+        async for chunk in response.aiter_bytes(65_536):
+            body += chunk
+            if len(body) > config.MAX_RESPONSE_BYTES:
+                raise ResponseTooLarge(
+                    f"response from {host} exceeded "
+                    f"{config.MAX_RESPONSE_BYTES:,} bytes and was abandoned."
+                )
+        # The body is already decoded, so drop the headers that describe the
+        # encoded form. multi_items() keeps repeated headers such as Set-Cookie.
+        kept = [
+            (k, v) for k, v in response.headers.multi_items()
+            if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}
+        ]
+        return httpx.Response(
+            response.status_code, headers=kept, content=bytes(body), request=response.request
+        )
+
+
 # ── the one outbound path ────────────────────────────────────────────────
 async def fetch(
     url: str,
@@ -107,7 +140,7 @@ async def fetch(
             hops.append(target)
 
             await _throttle(target.host)
-            response = await client.get(current, headers=request_headers)
+            response = await _get_capped(client, current, request_headers, target.host)
 
             if response.status_code in (301, 302, 303, 307, 308):
                 location = response.headers.get("location")
@@ -120,11 +153,6 @@ async def fetch(
                 current = urljoin(current, location)
                 continue
 
-            if len(response.content) > config.MAX_RESPONSE_BYTES:
-                raise RateLimited(
-                    f"response from {target.host} exceeded "
-                    f"{config.MAX_RESPONSE_BYTES:,} bytes and was discarded."
-                )
             return response, hops
 
     raise BlockedTarget("redirect loop")  # pragma: no cover — loop always returns
@@ -133,14 +161,22 @@ async def fetch(
 def describe_error(exc: Exception) -> str:
     """Turn an exception into a short, secret-free, model-safe line."""
     if isinstance(exc, BlockedTarget):
+        outcome.note("ssrf-blocked")
         return f"🚫 Blocked by network policy: {exc}"
+    outcome.note("lookup-failed")
     if isinstance(exc, RateLimited):
         return f"⏳ {exc}"
+    if isinstance(exc, ResponseTooLarge):
+        return f"📦 {exc}"
     if isinstance(exc, httpx.TimeoutException):
         return f"⏱️ Upstream request timed out after {config.HTTP_TIMEOUT_S:.0f}s."
     if isinstance(exc, httpx.HTTPError):
         return redact(f"🌐 HTTP error: {type(exc).__name__}: {exc}")
     return redact(f"⚠️ {type(exc).__name__}: {exc}")
+
+
+def failure_kind(exc: Exception) -> str:
+    return outcome.BLOCKED if isinstance(exc, BlockedTarget) else outcome.ERROR
 
 
 def redirect_note(hops: list[Target]) -> str:
