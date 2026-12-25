@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 SERVER_NAME = "cybersec-mcp"
 
 
@@ -64,6 +64,7 @@ RATE_LIMITS: dict[str, int] = {
     "www.virustotal.com": _int("CYBERSEC_MCP_RL_VT", 4),
     "services.nvd.nist.gov": _int("CYBERSEC_MCP_RL_NVD", 50 if NVD_API_KEY else 8),
     "api.pwnedpasswords.com": 30,
+    "cloudflare-dns.com": 120,  # one domain lookup makes seven DNS queries
     "*": 30,
 }
 

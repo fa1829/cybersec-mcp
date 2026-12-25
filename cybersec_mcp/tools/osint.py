@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from ..httpclient import describe_error, fetch
 from ..outcome import INVALID, ToolFailure
 from ..safety import BlockedTarget, inline, validate_domain
+from .ipinfo import describe_ip
 
 
 def _parse_date(value: str) -> datetime | None:
@@ -114,23 +115,8 @@ async def whois_lookup(domain: str) -> str:
     # ── IP attribution for the first A record ─────────────────────────────
     a_records = records.get("A", [])
     if a_records:
-        ip = a_records[0]
-        try:
-            response, _ = await fetch(
-                f"https://ip-api.com/json/{ip}?fields=status,country,regionName,city,isp,org,as,hosting,proxy"
-            )
-            if response.status_code == 200:
-                geo = response.json()
-                if geo.get("status") == "success":
-                    out += f"### Hosting — {ip}\n\n| Field | Value |\n|---|---|\n"
-                    out += f"| Location | {inline(geo.get('city'))}, {inline(geo.get('regionName'))}, {inline(geo.get('country'))} |\n"
-                    out += f"| ISP | {inline(geo.get('isp'))} |\n"
-                    out += f"| Organisation | {inline(geo.get('org'))} |\n"
-                    out += f"| ASN | {inline(geo.get('as'), 160)} |\n\n"
-                    if geo.get("proxy"):
-                        signals.append("🟠 Fronted by a proxy, VPN or Tor exit — true origin is hidden.")
-        except Exception as exc:  # noqa: BLE001
-            out += describe_error(exc) + "\n\n"
+        # A failed lookup must be visible: a missing section reads as "nothing to report".
+        out += str(await describe_ip(a_records[0])).rstrip() + "\n\n"
 
     if signals:
         out += "### Risk signals\n\n" + "\n".join(f"- {s}" for s in signals) + "\n\n"

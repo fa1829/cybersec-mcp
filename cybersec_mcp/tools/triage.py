@@ -14,15 +14,23 @@ import ipaddress
 import json
 import re
 
-from ..httpclient import describe_error, failure_kind, fetch
 from ..outcome import INVALID, ToolFailure
 from ..safety import defang, inline, sanitize
 from .cve import CVE_RE, check_cve
 from .hashes import HASH_TYPES, analyze_hash
 from .headers import scan_headers
+from .ipinfo import describe_ip
 from .osint import whois_lookup
 
 HASH_RE = re.compile(r"^[0-9a-fA-F]+$")
+CVE_IN_TEXT_RE = re.compile(r"CVE-\d{4}-\d{4,7}", re.I)
+
+
+def _is_global(ip: object) -> bool:
+    try:
+        return ipaddress.ip_address(str(ip)).is_global
+    except ValueError:
+        return False
 
 
 def classify(indicator: str) -> str:
@@ -42,31 +50,6 @@ def classify(indicator: str) -> str:
     if re.match(r"^[a-z0-9.-]+\.[a-z]{2,24}$", value, re.I):
         return "domain"
     return "unknown"
-
-
-async def _enrich_ip(ip: str) -> str:
-    try:
-        response, _ = await fetch(
-            f"https://ip-api.com/json/{ip}?fields=status,country,regionName,city,isp,org,as,hosting,proxy"
-        )
-        if response.status_code != 200:
-            return ToolFailure(f"### IP {defang(ip)}\n\nip-api returned HTTP {response.status_code}.\n")
-        geo = response.json()
-        if geo.get("status") != "success":
-            return f"### IP {defang(ip)}\n\nNo attribution data available.\n"
-        out = f"### IP {defang(ip)}\n\n| Field | Value |\n|---|---|\n"
-        out += f"| Location | {inline(geo.get('city'))}, {inline(geo.get('country'))} |\n"
-        out += f"| ISP | {inline(geo.get('isp'))} |\n"
-        out += f"| ASN | {inline(geo.get('as'), 160)} |\n"
-        out += f"| Hosting/datacentre | {'yes' if geo.get('hosting') else 'no'} |\n"
-        out += f"| Proxy/VPN/Tor | {'yes' if geo.get('proxy') else 'no'} |\n\n"
-        if geo.get("proxy"):
-            out += "> 🟠 Anonymising infrastructure — the true origin is hidden.\n\n"
-        return out
-    except Exception as exc:  # noqa: BLE001
-        return ToolFailure(
-            f"### IP {defang(ip)}\n\n" + describe_error(exc) + "\n", failure_kind(exc)
-        )
 
 
 async def triage_indicator(indicator: str, scan_web_headers: bool = False) -> str:
@@ -102,7 +85,7 @@ async def triage_indicator(indicator: str, scan_web_headers: bool = False) -> st
         elif kind == "cve":
             tasks.append(group.create_task(check_cve(value)))
         elif kind == "ip":
-            tasks.append(group.create_task(_enrich_ip(value)))
+            tasks.append(group.create_task(describe_ip(value)))
         elif kind == "domain":
             tasks.append(group.create_task(whois_lookup(value)))
             if scan_web_headers:
@@ -136,8 +119,9 @@ async def triage_alert(alert_json: str, enrich: bool = True) -> str:
     """Parse a Suricata EVE JSON alert, extract its IOCs and enrich them.
 
     Accepts one EVE `alert` record (a single line from eve.json). Extracts the
-    signature, severity, five-tuple and any file hashes or hostnames, then runs
-    the enrichment pipeline over each extracted indicator.
+    signature, severity, five-tuple and any CVEs, file hashes or hostnames, then
+    runs the enrichment pipeline over each indicator. A host that looks like the
+    victim's own is listed separately and is not looked up.
 
     Args:
         alert_json: One JSON object from Suricata's eve.json.
@@ -174,43 +158,67 @@ async def triage_alert(alert_json: str, enrich: bool = True) -> str:
         out += sanitize(signature, limit=400).block("suricata-signature")
         out += "\n"
 
-    # Collect indicators worth enriching. Internal addresses are skipped:
-    # enriching RFC1918 space leaks internal topology to third-party APIs.
-    indicators: list[str] = []
-    for ip in (dst_ip, src_ip):
-        if not ip:
-            continue
-        try:
-            if ipaddress.ip_address(str(ip)).is_global:
-                indicators.append(str(ip))
-        except ValueError:
-            continue
+    # Each indicator keeps its role, because "address in the alert" and "attacker"
+    # are different claims. Internal addresses are never sent to outside services.
+    found: list[tuple[str, str]] = []
+    yours: list[str] = []
 
+    metadata = alert.get("metadata") if isinstance(alert.get("metadata"), dict) else {}
+    tagged = metadata.get("cve") or []
+    tagged = tagged if isinstance(tagged, list) else [tagged]
+    cve_text = " ".join([str(signature), *(str(c).replace("_", "-") for c in tagged)])
+    found += [(c.upper(), "named by the rule") for c in CVE_IN_TEXT_RE.findall(cve_text)]
+
+    dst_is_internal = bool(dst_ip) and not _is_global(dst_ip)
+    for ip, role in ((dst_ip, "destination"), (src_ip, "source")):
+        if ip and _is_global(ip):
+            found.append((str(ip), role))
+
+    # When the traffic is coming in, the requested host is the victim's own name.
+    # A DNS query is different: its destination is your resolver, whatever the name.
     for path in (("http", "hostname"), ("tls", "sni"), ("dns", "rrname")):
         section = event.get(path[0])
         if isinstance(section, dict) and section.get(path[1]):
-            indicators.append(str(section[path[1]]))
+            host = str(section[path[1]])
+            if dst_is_internal and path[0] != "dns":
+                yours.append(host)
+            else:
+                role = "host requested"
+                if path[0] == "dns":
+                    role = "name looked up"
+                elif _is_global(src_ip):
+                    role += ", could be yours"
+                found.append((host, role))
 
     for fileinfo in event.get("fileinfo", []) if isinstance(event.get("fileinfo"), list) else []:
         for algo in ("sha256", "sha1", "md5"):
             if isinstance(fileinfo, dict) and fileinfo.get(algo):
-                indicators.append(str(fileinfo[algo]))
+                found.append((str(fileinfo[algo]), "file in transit"))
                 break
 
-    seen: list[str] = []
-    for item in indicators:
-        if item not in seen:
-            seen.append(item)
+    roles: dict[str, str] = {}
+    for item, role in found:
+        roles.setdefault(item, role)
+    seen = list(roles)
+
+    if yours:
+        out += "## Targeted host\n\n"
+        out += "".join(f"- `{inline(defang(h), 200)}`\n" for h in dict.fromkeys(yours)) + "\n"
+        out += (
+            "> The traffic was going to an internal or reserved address, so this is probably "
+            "your own system. It is not an indicator: do not block it. It was not looked up.\n\n"
+        )
 
     out += "## Extracted indicators\n\n"
     if seen:
-        out += "".join(f"- `{defang(i)}` ({classify(i)})\n" for i in seen) + "\n"
-        out += (
-            "> Private and loopback addresses were deliberately excluded — sending internal "
-            "topology to third-party enrichment APIs is itself a disclosure.\n\n"
-        )
+        out += "".join(f"- `{inline(defang(i), 200)}` ({classify(i)}, {roles[i]})\n" for i in seen) + "\n"
     else:
-        out += "No externally-routable indicators in this record.\n\n"
+        out += "None that can be looked up.\n\n"
+    if any(ip and not _is_global(ip) for ip in (src_ip, dst_ip)):
+        out += (
+            "> Private and reserved addresses are left out, because sending them to outside "
+            "services would reveal your internal network.\n\n"
+        )
 
     if enrich and seen:
         async with asyncio.TaskGroup() as group:

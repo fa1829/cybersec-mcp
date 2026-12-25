@@ -27,6 +27,24 @@ def _pick_cvss(metrics: dict) -> tuple[str, dict]:
     return "", {}
 
 
+def rank_references(raw: list[dict]) -> list[tuple[str, list[str]]]:
+    """Order references by usefulness to a defender: fixes first, exploits last."""
+    def rank(tags: list[str]) -> int:
+        if "Vendor Advisory" in tags:
+            return 0
+        if "Patch" in tags or "Mitigation" in tags:
+            return 1
+        if "US Government Resource" in tags:
+            return 2
+        return 4 if "Exploit" in tags else 3
+
+    unique: dict[str, list[str]] = {}
+    for ref in raw:
+        if ref.get("url"):
+            unique.setdefault(str(ref["url"]), [str(t) for t in ref.get("tags") or []])
+    return sorted(unique.items(), key=lambda item: rank(item[1]))  # stable within a rank
+
+
 async def check_cve(cve_id: str) -> str:
     """Look up a CVE in the NIST NVD: CVSS score, exploitability metrics and references.
 
@@ -117,9 +135,12 @@ async def check_cve(cve_id: str) -> str:
     out += sanitize(description, limit=1200).block("nvd-description")
     out += "\n"
 
-    references = [r.get("url", "") for r in vuln.get("references", [])][:6]
+    references = rank_references(vuln.get("references", []))
     if references:
-        out += "### References\n\n" + "\n".join(f"- `{inline(u, 300)}`" for u in references if u) + "\n\n"
+        out += "### References\n\n"
+        for url, tags in references[:6]:
+            out += f"- `{inline(url, 300)}`" + (f" ({inline(', '.join(tags), 80)})" if tags else "") + "\n"
+        out += f"\n> Vendor advisories and patches first. Showing {min(6, len(references))} of {len(references)}.\n\n"
     out += f"**NVD record:** https://nvd.nist.gov/vuln/detail/{cid}\n\n"
     out += (
         "> CVSS measures inherent severity, not your risk. Cross-check CISA KEV "

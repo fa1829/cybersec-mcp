@@ -77,7 +77,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
 
-pytest                                                        # 89 passed
+pytest                                                        # 131 passed
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101      # All checks passed
 python server.py --manifest                                   # digest matches .manifest-digest
 pip-audit -r requirements.txt
