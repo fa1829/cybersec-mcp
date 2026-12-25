@@ -81,7 +81,7 @@ echo $(pwd)/.venv/bin/python
 ## Stage 2 — Tests and lint
 
 ```bash
-pytest                                                     # expect: 89 passed
+pytest                                                     # expect: 131 passed
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101   # expect: All checks passed!
 ```
 

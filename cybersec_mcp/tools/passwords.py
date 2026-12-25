@@ -141,8 +141,11 @@ async def password_strength(password: str, check_breaches: bool = False) -> str:
     using k-anonymity, which sends only the first five hex characters of the
     password's SHA-1 hash and never the password itself.
 
+    The password passes through the AI chat before it gets here. Ask the user for
+    a sample or a pattern, never for a password that they use.
+
     Args:
-        password: The password to assess.
+        password: A sample password to assess, not one in use.
         check_breaches: If true, query Have I Been Pwned via k-anonymity.
             Off by default — turn it on deliberately, not habitually.
     """
@@ -159,15 +162,18 @@ async def password_strength(password: str, check_breaches: bool = False) -> str:
     bits = pool_entropy_bits(password)
     verdict, reasons = guessability(password)
 
-    privacy = (
-        "the password is analysed locally and never transmitted"
-        if not check_breaches
-        else "the password itself is never transmitted; only the first 5 hex characters "
-        "of its SHA-1 hash are sent to the HIBP range API (k-anonymity)"
+    sent = (
+        "This server sent the first 5 characters of the password's SHA-1 hash to Have I Been Pwned, "
+        "and nothing else."
+        if check_breaches
+        else "This server sent it nowhere."
     )
-
     out = "## Password assessment\n\n"
-    out += f"> 🔒 Privacy: {privacy}. It is not written to the audit log.\n\n"
+    out += (
+        "> 🔒 Privacy: the password reached this tool through an AI chat, so the AI provider and "
+        "the chat history already have it. **If you use this password anywhere, change it.** "
+        f"{sent} It is not written to the audit log.\n\n"
+    )
     out += f"### Verdict: {verdict}\n\n"
     if reasons:
         out += "This password " + "; it ".join(reasons) + ".\n\n"

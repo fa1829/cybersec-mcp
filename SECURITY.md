@@ -8,7 +8,7 @@ against, what it does not, and how the controls were tested.
 
 A stdio MCP server exposing eleven tools to a local AI client (Claude Desktop,
 Claude Code, IBM Bob, or any MCP-compatible host). It makes outbound HTTPS calls
-to VirusTotal, NIST NVD, RDAP, Cloudflare DNS, ip-api and — only when explicitly
+to VirusTotal, NIST NVD, RDAP, Cloudflare DNS, Team Cymru (through Cloudflare DNS) and — only when explicitly
 asked — Have I Been Pwned. It holds two optional API keys. It has no inbound
 listener, no database and no write access outside its own audit log.
 

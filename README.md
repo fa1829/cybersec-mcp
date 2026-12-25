@@ -9,7 +9,7 @@ containment, per-host rate limiting and a hash-chained audit log.
 
 ```
 python server.py --manifest
-# Manifest digest (SHA-256): 9bf98fe7a5372b8162865148ced5eca69760bae800542626280f05900433f947
+# Manifest digest (SHA-256): 16cfb26e5f6b44f1dadab14741ec39a3593d589eb057ba758a3049fa6b9136c3
 ```
 
 ---
@@ -42,6 +42,11 @@ reproduced against my own code. If you only read one file here, read that one.
 | No rate limiting; NVD 403s were unexplained | Added: per-host token bucket, TTL cache, explained errors |
 | Two parallel implementations (`server.py` + `src/index.ts`), one documented | Resolved: TypeScript removed from the tree, preserved at tag `v1.0.0` |
 | No tests | Added: 65 tests, ruff clean, CI on push |
+
+### What changed in v2.1.1
+
+Every test passed on v2.1.0, but reading the replies still turned up misleading
+answers. **[docs/UPGRADE-v2.1.1.md](docs/UPGRADE-v2.1.1.md)** lists them and the fixes.
 
 ### What changed in v2.1
 
@@ -97,7 +102,7 @@ tooling behind an agent.
                     ┌───────────┴───────────┐
                     ▼                       ▼
         VirusTotal · NIST NVD        RDAP · Cloudflare DoH
-        HIBP (opt-in, k-anonymity)   ip-api
+        HIBP (opt-in, k-anonymity)   Team Cymru
                     └──── UNTRUSTED: fenced before it reaches the model
 ```
 
@@ -209,7 +214,7 @@ Verify before wiring it into a client:
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 89 tests
+pytest                                   # 131 tests
 ruff check .
 python server.py --manifest              # note the digest
 ```
@@ -250,7 +255,7 @@ point `command` straight at `scripts/run-server.sh`.
 Restart the client fully. The startup banner goes to stderr:
 
 ```
-[cybersec-mcp] v2.1.0 | SDK mcp<2 | 11 tools | manifest 9bf98fe7a5372b81… |
+[cybersec-mcp] v2.1.1 | SDK mcp<2 | 11 tools | manifest 16cfb26e5f6b44f1… |
 VT key: set | NVD key: absent | private targets: blocked | audit: ~/.cybersec-mcp/audit.jsonl
 ```
 
@@ -322,7 +327,7 @@ write both files can recompute them.
 ## Development
 
 ```bash
-pytest                                          # 89 tests
+pytest                                          # 131 tests
 ruff check . --select E,F,W,B,S,ASYNC --ignore E501,S101
 pip-audit -r requirements.txt
 ```

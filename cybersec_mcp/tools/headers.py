@@ -7,6 +7,8 @@ supplied, with redirects followed automatically. Every request now goes through
 
 from __future__ import annotations
 
+import re
+
 from ..httpclient import describe_error, failure_kind, fetch, redirect_note
 from ..outcome import ToolFailure
 from ..safety import inline
@@ -17,7 +19,9 @@ CHECKS = [
         "key": "strict-transport-security",
         "severity": "HIGH",
         "why": "Without HSTS a first visit over http can be intercepted and downgraded.",
-        "fix": "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload",
+        "fix": "Strict-Transport-Security: max-age=31536000",
+        "caution": "Add includeSubDomains only when every subdomain works over HTTPS. "
+        "Add preload last: browsers build it in, and removal can take months.",
     },
     {
         "header": "Content-Security-Policy",
@@ -127,7 +131,10 @@ async def scan_headers(url: str) -> str:
         for check in sorted(missing, key=lambda c: ("HIGH", "MEDIUM", "LOW").index(c["severity"])):
             out += f"{ICON[check['severity']]} **{check['header']}** — {check['severity']}\n"
             out += f"  - {check['why']}\n"
-            out += f"  - Fix: `{check['fix']}`\n\n"
+            out += f"  - Fix: `{check['fix']}`\n"
+            if "caution" in check:
+                out += f"  - Caution: {check['caution']}\n"
+            out += "\n"
 
     # HSTS present but weak is a common false pass.
     hsts = headers.get("strict-transport-security", "")
@@ -146,7 +153,10 @@ async def scan_headers(url: str) -> str:
     exposed = [(k, headers[k]) for k in FINGERPRINT_KEYS if k in headers]
     if exposed:
         for key, value in exposed:
-            out += f"- ⚠️ `{key}: {inline(value, 120)}` — reveals the stack and its version.\n"
+            if re.search(r"\d+\.\d|/\s*\d", value):
+                out += f"- ⚠️ `{key}: {inline(value, 120)}` reveals the software and its version.\n"
+            else:
+                out += f"- ℹ️ `{key}: {inline(value, 120)}` names the software, but shows no version.\n"
         out += "\n"
     else:
         out += "- ✅ No obvious technology-fingerprinting headers.\n\n"

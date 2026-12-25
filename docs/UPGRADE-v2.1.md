@@ -81,6 +81,6 @@ file. After a cut, new activity therefore cannot hide the gap.
 ## Still open
 
 - DNS rebinding: the name is resolved once for the check and again to connect.
-- ip-api documents no HTTPS on its free tier, and this server calls it over
+- (Fixed in v2.1.1) ip-api documents no HTTPS on its free tier, and this server calls it over
   HTTPS, so IP attribution may fail. A replacement is planned.
 - The dependency is still capped at `mcp<2`. The suite also passes on 2.x.
